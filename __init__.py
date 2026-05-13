@@ -4,19 +4,45 @@ import os
 sys.path.insert(0, "/system/apps/hexpress_delivery")
 os.chdir("/system/apps/hexpress_delivery")
 
-import math
-import random
-from badgeware import run
-import cutscene
-import time
+badge.mode(HIRES | VSYNC)
 
-hud = image.load("assets/hud.png")
-win = image.load("assets/win.png")
-game_over = SpriteSheet("assets/game_over.png", 5, 1)
+# ---------- Top-level boot diagnostics --------------------------------------
+# If anything below this point fails during module load (imports, asset loads,
+# global initialization), catch the exception and write it to error.log before
+# re-raising. This catches failures the bottom-of-file boot try/except can't,
+# because those failures happen before that block is reached.
 
-ark_font = rom_font.ark
-screen.font = ark_font
-screen.antialias = image.OFF
+def _write_top_level_error(label, exc):
+    try:
+        with open("/error.log", "w") as _f:
+            _f.write(f"=== {label} ===\n")
+            _f.write(f"Type: {type(exc).__name__}\n")
+            _f.write(f"Message: {str(exc)}\n")
+            _f.write("\nTraceback:\n")
+            sys.print_exception(exc, _f)
+    except Exception:
+        pass
+
+try:
+    import math
+    import random
+    import cutscene
+    import time
+except Exception as e:
+    _write_top_level_error("IMPORT-TIME EXCEPTION", e)
+    raise
+
+try:
+    hud = image.load("assets/hud.png")
+    win = image.load("assets/win.png")
+    game_over = SpriteSheet("assets/game_over.png", 5, 1)
+
+    ark_font = pixel_font.load("/system/assets/fonts/nope.ppf")
+    screen.font = ark_font
+    screen.antialias = image.X4
+except Exception as e:
+    _write_top_level_error("ASSET-LOAD EXCEPTION", e)
+    raise
 
 
 class GameState:
@@ -39,7 +65,7 @@ player_sprites = SpriteSheet("assets/player.png", 9, 1)
 
 # Setting up lots of variables that persist frame to frame.
 movement_offset = 0
-start_side_length = 2
+start_side_length = 3
 z_offset = 0
 screen_centre = vec2(screen.width / 2, screen.height / 2)
 segment_multiplier = 2
@@ -80,6 +106,44 @@ class Level:
 
 # Just one level defined at the moment, more to come
 levels = [Level("kybernia", 0)]
+
+
+# Builds the five-scene intro cutscene. Returns a list of CutsceneScreen
+# instances in the order they play. Image names are basenames without the
+# .png extension; cutscene.Cutscene.draw() handles the assets/ prefix and
+# the .png suffix.
+def build_intro_cutscene():
+    scene1 = cutscene.CutsceneScreen(
+        "title",
+        "",
+        cutscene.CutsceneLayout.img_full,
+        ark_font,
+    )
+    scene2 = cutscene.CutsceneScreen(
+        "intercom",
+        "Bee. Charity here. We've got a hot package on the queue. You're cleared for Kybernia. Don't blow your latency budget.",
+        cutscene.CutsceneLayout.img_full,
+        ark_font,
+    )
+    scene3 = cutscene.CutsceneScreen(
+        "cargo",
+        "Today's payload: live trace data. Time-sensitive. Customers are waiting on the other end of this delivery.",
+        cutscene.CutsceneLayout.img_btm,
+        ark_font,
+    )
+    scene4 = cutscene.CutsceneScreen(
+        "level_kybernia",
+        "Destination: Kybernia. The grid runs hot tonight. Watch for blockers in the tunnel.",
+        cutscene.CutsceneLayout.img_full,
+        ark_font,
+    )
+    scene5 = cutscene.CutsceneScreen(
+        "package_load",
+        "Controls: A/C bank left/right. Up/Down for vertical. B to boost - but boost burns latency. Cache primed. Go!",
+        cutscene.CutsceneLayout.img_top,
+        ark_font,
+    )
+    return [scene1, scene2, scene3, scene4, scene5]
 
 
 # This resets everything back to its starting conditions, including loading in level textures and picking the random values for the cargo, level and distance.
@@ -288,8 +352,8 @@ class Player:
         self.ur = False
         self.ll = False
         self.lr = False
-        self.x_window = 24
-        self.y_window = 13
+        self.x_window = 12
+        self.y_window = 15
         self.boost = False
 
         # Hexpress frame-state tracking
@@ -307,11 +371,11 @@ class Player:
         self.x += self.x_speed
         self.y += self.y_speed
 
-        if self.x > screen.width - 20 or self.x < 20:
+        if self.x > 210 or self.x < 110:
             self.x_speed *= -1
             self.x_accel = 0
 
-        if self.y > screen.height - 20 or self.y < 20:
+        if self.y > 160 or self.y < 80:
             self.y_speed *= -1
             self.y_accel = 0
 
@@ -321,7 +385,7 @@ class Player:
         self.y_accel /= 2
 
         rocket_offset = (self.x - screen_centre.x) * 0.1
-        self.x_window = 30 - abs(rocket_offset)
+        self.x_window = 12 - abs(rocket_offset) * 0.4
 
         # Hexpress frame-state advance
         self._idle_phase = (self._idle_phase + 1) % 240
@@ -359,6 +423,11 @@ class Player:
     # for the first few frames, then settles into the "held" pose (frames 4/6).
     # Idle is a 4-step wing-flap loop (0,1,2,1) advanced one pose every 6 frames.
     def draw(self):
+        # Boost halo — translucent honey glow behind sprite while boosting.
+        if self.boost:
+            screen.pen = color.rgb(255, 176, 0, 120)  # Honey, alpha 120/255
+            screen.rectangle(int(self.x - 22), int(self.y - 32), 44, 64)
+
         if self._recoil_timer > 0:
             frame = 8
         elif self.boost:
@@ -377,7 +446,7 @@ class Player:
             idle_pose = (self._idle_phase // 6) % 4
             frame = (0, 1, 2, 1)[idle_pose]
 
-        screen.blit(player_sprites.sprite(frame, 0), vec2(self.x - 10, self.y - 15))
+        screen.blit(player_sprites.sprite(frame, 0), rect(int(self.x - 20), int(self.y - 30), 40, 60))
 
 
 # This checks the collision of the segment the player is flying through with their collision boxes.
@@ -415,8 +484,7 @@ def draw_wall(image, topleft, bottomleft, topright, bottomright, tex):
             t = i / width
             toppoint = topleft.y + ((topright.y - topleft.y) * t)
             bottompoint = math.floor(bottomleft.y + ((bottomright.y - bottomleft.y) * t))
-            u = t * TEXTURE_SIZE
-            image.vspan_tex(tile, x_pos, toppoint, bottompoint - toppoint, u, 0, u, TEXTURE_SIZE - 1)
+            image.blit_vspan(tile, x_pos, toppoint, bottompoint - toppoint, t, 0.0, t, 1.0)
             seg_brightness = BRIGHTNESSES[min(x_pos // 2, 159)]
             screen.pen = color.rgb(0, 0, 0, seg_brightness)
             screen.line(vec2(x_pos, toppoint), vec2(x_pos, bottompoint))
@@ -490,22 +558,23 @@ def draw_hud():
             screen.pen = color.rgb(249, 110, 16)  # Tango
         else:
             screen.pen = color.rgb(196, 45, 14)   # deep red
+        # Boost pulse: alternate to white every other tick-pair while boosting.
+        if player.boost and (badge.ticks // 60) % 2 == 0:
+            screen.pen = color.rgb(255, 255, 255)
         screen.rectangle(40, 32, fill_width, 6)
 
     # 3. Time readout, Honey, centered at y=210 (above the bottom bezel band).
     minute, sec, ms = calc_time()
     minute = str(minute)
     sec = str(sec)
-    ms = str(ms)
     minute = ("0" * (2 - len(minute))) + minute
     sec = ("0" * (2 - len(sec))) + sec
-    ms = ("0" * (3 - len(ms))) + ms
-    text = f"Time:{minute}:{sec}:{ms}"
+    text = f"Time {minute}:{sec}"
 
     screen.font = ark_font
     screen.pen = color.rgb(255, 176, 0)  # Honey
     w, _ = screen.measure_text(text)
-    screen.text(text, vec2((screen.width - w) / 2, 210))
+    screen.text(text, vec2((screen.width - w) / 2, 38))
 
     # 4. Course-progress bar (bottom band). 240px wide, 2px tall, at (40, 234).
     #    Background Slate, foreground always Lime (distance is a positive metric).
@@ -516,6 +585,18 @@ def draw_hud():
         course_progress = int((level_segments_passed / level_segments_total) * 240)
         screen.pen = color.rgb(100, 186, 0)  # Lime
         screen.rectangle(40, 234, course_progress, 2)
+
+
+def draw_speed_lines():
+    # 8 horizontal cyan-white streaks at varying Y positions and lengths,
+    # scrolling across the screen. Active only during boost.
+    screen.pen = color.rgb(150, 220, 255, 180)  # Pacific-ish cyan, semi-transparent
+    base = badge.ticks // 30
+    for i in range(8):
+        y = 40 + ((base * 17 + i * 23) % 140)
+        length = 30 + ((base * 7 + i * 13) % 50)
+        x = ((base * 11 + i * 37) % 320) - length
+        screen.rectangle(int(x), int(y), int(length), 2)
 
 
 # Just checks whether we're in the black "good luck" screen or the fade from black.
@@ -534,184 +615,255 @@ _over_anim_counter = 0
 def update():
     global game_state, z_offset, z_increment, include_obstacle, level_start_time, level_segments_passed, final_time, start_screen, fade_counter, latency, _over_anim_frame, _over_anim_counter
 
-    # ---------- INTRO ------------------------------------------------------
-    if game_state == GameState.INTRO:
-        screen.pen = color.rgb(0, 0, 0)
-        screen.clear()
-        screen.pen = color.rgb(255, 255, 255)
-        intro_cutscene.draw()
+    try:
+        # ---------- INTRO ------------------------------------------------------
+        if game_state == GameState.INTRO:
+            screen.pen = color.rgb(0, 0, 0)
+            screen.clear()
+            screen.pen = color.rgb(255, 255, 255)
+            intro_cutscene.draw()
 
-        if io.pressed:
-            if not intro_cutscene.advance():
-                game_state = GameState.PLAYING
-                level_start_time = time.ticks_ms()
+            if badge.pressed(BUTTON_A):
+                scene = intro_cutscene.screens[intro_cutscene.index]
+                if not scene.is_revealed():
+                    # Snap past the image-alone delay so panel and text appear immediately.
+                    scene.start_time_ms = time.ticks_ms() - 1000
+                else:
+                    # Advance to next scene.
+                    if not intro_cutscene.advance():
+                        game_state = GameState.PLAYING
+                        level_start_time = time.ticks_ms()
 
-    # ---------- PLAYING ----------------------------------------------------
-    elif game_state == GameState.PLAYING:
-        # Controls and boost are gated on check_start() so they're disabled
-        # during fade-in. Same gate 30m uses for directional input; we extend
-        # the gate to cover boost as well.
-        if check_start():
-            # Directional controls (verbatim 30m: A/C left/right, Up/Down vertical).
-            if io.BUTTON_A in io.held and player.x > 20:
-                player.x_accel -= 2
-            elif io.BUTTON_C in io.held and player.x < screen.width - 20:
-                player.x_accel += 2
-            if io.BUTTON_DOWN in io.held and player.y < screen.height - 20:
-                player.y_accel += 2
-            if io.BUTTON_UP in io.held and player.y > 20:
-                player.y_accel -= 2
+        # ---------- PLAYING ----------------------------------------------------
+        elif game_state == GameState.PLAYING:
+            # Controls and boost are gated on check_start() so they're disabled
+            # during fade-in. Same gate 30m uses for directional input; we extend
+            # the gate to cover boost as well.
+            if check_start():
+                # Directional controls (verbatim 30m: A/C left/right, Up/Down vertical).
+                if badge.held(BUTTON_A) and player.x > 110:
+                    player.x_accel -= 8
+                elif badge.held(BUTTON_C) and player.x < 210:
+                    player.x_accel += 8
+                if badge.held(BUTTON_DOWN) and player.y < 160:
+                    player.y_accel += 8
+                if badge.held(BUTTON_UP) and player.y > 80:
+                    player.y_accel -= 8
 
-            # Boost — three branches: press / held / release.
-            # Press is gated on latency > 0 to prevent activation when empty.
-            # Held drains latency and force-releases on zero.
-            # Release is gated on player.boost so a force-release upstream
-            # doesn't get double-divided here.
-            if io.BUTTON_B in io.pressed and latency > 0:
-                z_increment *= 2
-                player.boost = True
-            if io.BUTTON_B in io.held and player.boost:
-                latency = max(0.0, latency - boost_drain_rate)
-                if latency <= 0:
+                # Boost — three branches: press / held / release.
+                # Press is gated on latency > 0 to prevent activation when empty.
+                # Held drains latency and force-releases on zero.
+                # Release is gated on player.boost so a force-release upstream
+                # doesn't get double-divided here.
+                if badge.pressed(BUTTON_B) and latency > 0:
+                    z_increment *= 2
+                    player.boost = True
+                if badge.held(BUTTON_B) and player.boost:
+                    latency = max(0.0, latency - boost_drain_rate)
+                    if latency <= 0:
+                        z_increment /= 2
+                        player.boost = False
+                if badge.released(BUTTON_B) and player.boost:
                     z_increment /= 2
                     player.boost = False
-            if io.BUTTON_B in io.released and player.boost:
-                z_increment /= 2
-                player.boost = False
 
-        # These three run every frame regardless of fade state — verbatim 30m.
-        player.refresh()
-        render_gameplay()
-        z_offset = z_offset + z_increment
+            # These three run every frame regardless of fade state — verbatim 30m.
+            player.refresh()
+            render_gameplay()
+            if player.boost:
+                draw_speed_lines()
+            z_offset = z_offset + z_increment
 
-        # Collision — drains latency via register_hit instead of 30m's instant kill.
-        # The cooldown guard is doubled-up at the call site to avoid the function-call
-        # overhead on cooldown frames.
-        if check_collision() and z_offset >= 0.9 and player._hit_cooldown <= 0:
-            player.register_hit()
-            if latency <= 0:
-                z_increment = 0
-                game_state = GameState.GAME_OVER
+            # Collision — drains latency via register_hit instead of 30m's instant kill.
+            # The cooldown guard is doubled-up at the call site to avoid the function-call
+            # overhead on cooldown frames.
+            if check_collision() and z_offset >= 0.9 and player._hit_cooldown <= 0:
+                player.register_hit()
+                if latency <= 0:
+                    z_increment = 0
+                    game_state = GameState.GAME_OVER
+                    _over_anim_frame = 0
+                    _over_anim_counter = 0
+
+            # Segment pass — pop the deepest segment, advance the pass counter,
+            # cache-flush regen if the segment was clean, then either win or spawn.
+            if z_offset >= 1:
+                z_offset = 0
+                segments.pop()
+
+                if check_start():
+                    level_segments_passed += 1
+                    if player._segment_was_clean:
+                        latency = min(latency_max, latency + cache_flush_rate)
+                    player._segment_was_clean = True
+
+                if level_segments_passed >= level_segments_total:
+                    z_increment = 0
+                    final_time = calc_time()
+                    game_state = GameState.WIN_SCREEN
+                else:
+                    xo = random.randint(-wall_variation, wall_variation)
+                    yo = random.randint(-wall_variation, wall_variation)
+                    if check_start() and include_obstacle:
+                        # Whitelist obstacle indices that render unambiguously.
+                        # Avoids "single spike in middle" patterns (3, 5, 10, 12, 14)
+                        # where the texture shows a small shape but the collision
+                        # covers an entire half of the screen.
+                        # Includes: 0 (none), 1/2/4/8 (single quadrant), 6/9 (clean diagonals).
+                        obst = random.choice([0, 1, 2, 4, 8, 6, 9])
+                    else:
+                        obst = 0
+                    include_obstacle = not include_obstacle
+                    segments.insert(0, Segment(start_side_length, screen_centre, xo, yo, obst))
+                    start_screen += 1
+
+            # Get-ready overlay (still during pre-fade segment fill).
+            if start_screen <= num_segs:
+                screen.pen = color.rgb(0, 0, 0)
+                screen.clear()
+                screen.blit(hud, rect(0, 0, screen.width, screen.height))
+                screen.pen = color.rgb(255, 255, 255)
+
+                dist_text = f"{level_segments_total} segments to"
+                w, _ = screen.measure_text(dist_text)
+                screen.text(dist_text, vec2((screen.width - w) / 2, 120))
+
+                dist_text = "Kybernia delivery zone..."
+                w, _ = screen.measure_text(dist_text)
+                screen.text(dist_text, vec2((screen.width - w) / 2, 140))
+
+                ready_text = "Cache primed. Go!"
+                w, _ = screen.measure_text(ready_text)
+                screen.text(ready_text, vec2((screen.width - w) / 2, 160))
+
+            # Fade-in alpha overlay after the get-ready phase.
+            elif fade_counter > 0:
+                screen.pen = color.rgb(0, 0, 0, fade_counter)
+                screen.rectangle(0, 0, screen.width, screen.height)
+                screen.blit(hud, rect(0, 0, screen.width, screen.height))
+                fade_counter -= 16
+                if fade_counter <= 0:
+                    level_start_time = time.ticks_ms()
+
+        # ---------- GAME_OVER --------------------------------------------------
+        elif game_state == GameState.GAME_OVER:
+            # Clean static end-screen: Slate background, GAME OVER in Tango,
+            # final time in white, retry hint in Honey. Replaces the cycling
+            # glitch animation that was unreadable on hardware.
+            screen.pen = color.rgb(37, 48, 62)  # Slate
+            screen.rectangle(0, 0, screen.width, screen.height)
+
+            screen.font = ark_font
+
+            screen.pen = color.rgb(249, 110, 16)  # Tango
+            title_text = "GAME OVER"
+            w, _ = screen.measure_text(title_text)
+            screen.text(title_text, vec2((screen.width - w) / 2, 80))
+
+            # Final time, MM:SS format matching draw_hud
+            minute, sec, _ms = calc_time()
+            minute = str(minute)
+            sec = str(sec)
+            minute = ("0" * (2 - len(minute))) + minute
+            sec = ("0" * (2 - len(sec))) + sec
+            time_str = f"Time {minute}:{sec}"
+
+            screen.pen = color.rgb(255, 255, 255)  # White
+            w, _ = screen.measure_text(time_str)
+            screen.text(time_str, vec2((screen.width - w) / 2, 130))
+
+            screen.pen = color.rgb(255, 176, 0)  # Honey
+            hint = "Press B to retry"
+            w, _ = screen.measure_text(hint)
+            screen.text(hint, vec2((screen.width - w) / 2, 180))
+
+            if badge.pressed(BUTTON_B):
+                init_game()
+                game_state = GameState.INTRO
                 _over_anim_frame = 0
                 _over_anim_counter = 0
 
-        # Segment pass — pop the deepest segment, advance the pass counter,
-        # cache-flush regen if the segment was clean, then either win or spawn.
-        if z_offset >= 1:
-            z_offset = 0
-            segments.pop()
+        # ---------- WIN_SCREEN -------------------------------------------------
+        elif game_state == GameState.WIN_SCREEN:
+            screen.blit(win, rect(0, 0, screen.width, screen.height))
+            # Translucent Slate panel behind stats text for readability over win image.
+            screen.pen = color.rgb(37, 48, 62, 210)  # Slate, alpha 210/255
+            screen.rectangle(20, 100, 280, 110)
+            screen.font = ark_font
+            screen.pen = color.rgb(255, 176, 0)  # Honey for all win-screen text
 
-            if check_start():
-                level_segments_passed += 1
-                if player._segment_was_clean:
-                    latency = min(latency_max, latency + cache_flush_rate)
-                player._segment_was_clean = True
+            w, _ = screen.measure_text(congrat_choice)
+            screen.text(congrat_choice, vec2((screen.width - w) / 2, 120))
 
-            if level_segments_passed >= level_segments_total:
-                z_increment = 0
-                final_time = calc_time()
-                game_state = GameState.WIN_SCREEN
-            else:
-                xo = random.randint(-wall_variation, wall_variation)
-                yo = random.randint(-wall_variation, wall_variation)
-                if check_start() and include_obstacle:
-                    obst = random.randint(0, 16)
-                else:
-                    obst = 0
-                include_obstacle = not include_obstacle
-                segments.insert(0, Segment(start_side_length, screen_centre, xo, yo, obst))
-                start_screen += 1
+            minute, sec, ms = final_time
+            timetotal = (minute * 60 * 1000) + (sec * 1000) + ms
+            scoretotal = int((level_segments_total / timetotal) * 751734)
 
-        # Get-ready overlay (still during pre-fade segment fill).
-        if start_screen <= num_segs:
-            screen.pen = color.rgb(0, 0, 0)
-            screen.clear()
-            screen.blit(hud, rect(0, 0, screen.width, screen.height))
-            screen.pen = color.rgb(255, 255, 255)
+            minute = str(minute)
+            sec = str(sec)
+            ms = str(ms)
+            minute = ("0" * (2 - len(minute))) + minute
+            sec = ("0" * (2 - len(sec))) + sec
+            ms = ("0" * (3 - len(ms))) + ms
 
-            dist_text = f"{level_segments_total} segments to"
-            w, _ = screen.measure_text(dist_text)
-            screen.text(dist_text, vec2((screen.width - w) / 2, 120))
+            time_text = f"Final time: {minute}:{sec}"
+            w, _ = screen.measure_text(time_text)
+            screen.text(time_text, vec2((screen.width - w) / 2, 140))
 
-            dist_text = "Kybernia delivery zone..."
-            w, _ = screen.measure_text(dist_text)
-            screen.text(dist_text, vec2((screen.width - w) / 2, 140))
+            time_text = f"Over {level_segments_total} segments"
+            w, _ = screen.measure_text(time_text)
+            screen.text(time_text, vec2((screen.width - w) / 2, 160))
 
-            ready_text = "Cache primed. Go!"
-            w, _ = screen.measure_text(ready_text)
-            screen.text(ready_text, vec2((screen.width - w) / 2, 160))
+            time_text = f"Cache flushed: {scoretotal} latency credits!"
+            w, _ = screen.measure_text(time_text)
+            screen.text(time_text, vec2((screen.width - w) / 2, 180))
 
-        # Fade-in alpha overlay after the get-ready phase.
-        elif fade_counter > 0:
-            screen.pen = color.rgb(0, 0, 0, fade_counter)
-            screen.rectangle(0, 0, screen.width, screen.height)
-            screen.blit(hud, rect(0, 0, screen.width, screen.height))
-            fade_counter -= 16
-            if fade_counter <= 0:
-                level_start_time = time.ticks_ms()
+            screen.pen = color.rgb(255, 255, 255)  # White for hint
+            hint = "Press B to retry"
+            w, _ = screen.measure_text(hint)
+            screen.text(hint, vec2((screen.width - w) / 2, 200))
 
-    # ---------- GAME_OVER --------------------------------------------------
-    elif game_state == GameState.GAME_OVER:
-        # Glitch animation: advance one frame every 3 ticks, hold on frame 4.
-        _over_anim_counter += 1
-        if _over_anim_counter >= 3:
-            _over_anim_counter = 0
-            if _over_anim_frame < 4:
-                _over_anim_frame += 1
+            if badge.pressed(BUTTON_B):
+                init_game()
+                game_state = GameState.INTRO
 
-        screen.blit(game_over.sprite(_over_anim_frame, 0), rect(0, 0, screen.width, screen.height))
-
-        if io.pressed:
-            init_game()
-            game_state = GameState.INTRO
-            _over_anim_frame = 0
-            _over_anim_counter = 0
-
-    # ---------- WIN_SCREEN -------------------------------------------------
-    elif game_state == GameState.WIN_SCREEN:
-        screen.blit(win, rect(0, 0, screen.width, screen.height))
-        screen.font = ark_font
-        screen.pen = color.rgb(255, 176, 0)  # Honey for all win-screen text
-
-        w, _ = screen.measure_text(congrat_choice)
-        screen.text(congrat_choice, vec2((screen.width - w) / 2, 120))
-
-        minute, sec, ms = final_time
-        timetotal = (minute * 60 * 1000) + (sec * 1000) + ms
-        scoretotal = int((level_segments_total / timetotal) * 751734)
-
-        minute = str(minute)
-        sec = str(sec)
-        ms = str(ms)
-        minute = ("0" * (2 - len(minute))) + minute
-        sec = ("0" * (2 - len(sec))) + sec
-        ms = ("0" * (3 - len(ms))) + ms
-
-        time_text = f"Final time: {minute}:{sec}:{ms}"
-        w, _ = screen.measure_text(time_text)
-        screen.text(time_text, vec2((screen.width - w) / 2, 140))
-
-        time_text = f"Over {level_segments_total} segments"
-        w, _ = screen.measure_text(time_text)
-        screen.text(time_text, vec2((screen.width - w) / 2, 160))
-
-        time_text = f"Cache flushed: {scoretotal} latency credits!"
-        w, _ = screen.measure_text(time_text)
-        screen.text(time_text, vec2((screen.width - w) / 2, 180))
-
-        if io.pressed:
-            init_game()
-            game_state = GameState.INTRO
+    except Exception as e:
+        import sys as _sys
+        try:
+            with open("/error.log", "w") as _f:
+                _f.write("=== UPDATE-TIME EXCEPTION ===\n")
+                _f.write(f"Type: {type(e).__name__}\n")
+                _f.write(f"Message: {str(e)}\n")
+                _f.write("\nTraceback:\n")
+                _sys.print_exception(e, _f)
+        except Exception:
+            pass
+        raise
 
 
 # ---------- Boot sequence ---------------------------------------------------
-# Module-level init: pre-fill player and segments with safe defaults, then run
-# init_game() to load level assets and randomize per-run state. The launcher
-# imports this module and discovers update() by name. The __main__ guard fires
-# only when running standalone via Thonny.
-player = Player()
-segments = create_centre_points()
-init_game()
+# init() pre-fills player and segments and calls init_game() to load level
+# assets and randomize per-run state. The launcher imports this module,
+# init() runs once, then run(update) hands control to the frame loop.
+# on_exit() is a no-op stub matching the bee_amazed convention.
+#
+# Any exception during init() is caught and written to /error.log via the
+# top-level helper for diagnosis, then re-raised.
+def init():
+    global player, segments
+    player = Player()
+    segments = create_centre_points()
+    init_game()
 
-if __name__ == "__main__":
-    run(update)
+
+def on_exit():
+    pass
+
+
+try:
+    init()
+except Exception as e:
+    _write_top_level_error("BOOT-TIME EXCEPTION", e)
+    raise
+
+run(update)
